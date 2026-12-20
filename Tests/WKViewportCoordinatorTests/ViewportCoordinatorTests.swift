@@ -2162,18 +2162,28 @@ private func measureViewport<Value>(
     until isCurrent: (Value) -> Bool,
     measure: @MainActor () async throws -> Value
 ) async throws -> Value {
-    let deadline = ContinuousClock.now + .seconds(10)
-    while true {
-        try await waitForStableViewport(in: webView)
-        let value = try await measure()
-        if isCurrent(value) || ContinuousClock.now >= deadline {
-            return value
-        }
+    let deadline = ProcessInfo.processInfo.systemUptime + 10
+    try await waitForStableViewport(in: webView)
+    var value = try await measure()
+    while !isCurrent(value) {
+        let remaining = deadline - ProcessInfo.processInfo.systemUptime
+        guard remaining > 0 else { break }
+        let result = try await nextStablePresentation(in: webView, timeout: remaining)
+        if result == .timedOut { break }
+        try #require(result == .completed)
+        value = try await measure()
     }
+    return value
 }
 
 @MainActor
 private func waitForStableViewport(in webView: WKWebView) async throws {
+    let result = try await nextStablePresentation(in: webView, timeout: 10)
+    try #require(result == .completed)
+}
+
+@MainActor
+private func nextStablePresentation(in webView: WKWebView, timeout: TimeInterval) async throws -> XCTWaiter.Result {
     // WebKit can deliver a visible rect update before the new insets reach the rendered page.
     typealias Completion = @convention(block) () -> Void
     let afterUpdate = try ABIRuntime.shared.object(webView).resolveAndWait(
@@ -2185,8 +2195,7 @@ private func waitForStableViewport(in webView: WKWebView) async throws {
     let update = XCTestExpectation(description: "WebKit presented the updated viewport")
     let completion: Completion = { update.fulfill() }
     try unsafe afterUpdate.unsafeInvoke(completion)
-    let result = await XCTWaiter.fulfillment(of: [update], timeout: 10)
-    try #require(result == .completed)
+    return await XCTWaiter.fulfillment(of: [update], timeout: timeout)
 }
 
 @MainActor

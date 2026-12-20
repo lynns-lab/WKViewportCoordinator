@@ -131,8 +131,9 @@ struct ViewportCoordinatorTests {
         coordinator.additionalObscuredContentInsets.right = 100 + 1 / window.screen.scale
 
         let scrollView = webView.scrollView
-        try await waitForStableViewport(in: webView)
-        let pageWidth = try await webView.evaluateJavaScript("innerWidth") as? Double
+        let pageWidth = try await measureViewport(in: webView, until: { $0 == 289 }) {
+            try await webView.evaluateJavaScript("innerWidth") as? Double
+        }
         #expect(pageWidth == 289)
         #expect(scrollView.contentSize.width == 289)
         let scrollableWidth = scrollView.contentSize.width
@@ -213,15 +214,16 @@ struct ViewportCoordinatorTests {
             </body>
             """, in: webView)
 
+        let expectedHeight = webView.bounds.height - window.safeAreaInsets.top
         func pageGeometry() async throws -> (height: Double, fixedButtonBottom: Double) {
-            try await waitForStableViewport(in: webView)
-            let geometry = try await webView.evaluateJavaScript("""
-                ({ height: innerHeight, fixedButtonBottom: document.getElementById('action').getBoundingClientRect().bottom })
-                """) as? [String: Double]
-            return (try #require(geometry?["height"]), try #require(geometry?["fixedButtonBottom"]))
+            try await measureViewport(in: webView, until: { abs($0.height - expectedHeight) <= 1 }) {
+                let geometry = try await webView.evaluateJavaScript("""
+                    ({ height: innerHeight, fixedButtonBottom: document.getElementById('action').getBoundingClientRect().bottom })
+                    """) as? [String: Double]
+                return (height: try #require(geometry?["height"]), fixedButtonBottom: try #require(geometry?["fixedButtonBottom"]))
+            }
         }
 
-        let expectedHeight = webView.bounds.height - window.safeAreaInsets.top
         let expectedButtonBottom = expectedHeight - webView.safeAreaInsets.bottom
         let initialGeometry = try await pageGeometry()
         #expect(abs(initialGeometry.height - expectedHeight) <= 1)
@@ -1487,14 +1489,14 @@ struct ViewportCoordinatorTests {
             """, in: webView)
 
         func expectPageWidths(_ expected: Double) async throws {
-            try await waitForStableViewport(in: webView)
-            let widths = try await webView.evaluateJavaScript("""
-                ({ inner: innerWidth, css: document.getElementById('viewport-width').getBoundingClientRect().width })
-                """) as? [String: Double]
-            let innerWidth = try #require(widths?["inner"])
-            let cssWidth = try #require(widths?["css"])
-            #expect(abs(innerWidth - expected) <= 1)
-            #expect(abs(cssWidth - expected) <= 1)
+            let widths = try await measureViewport(in: webView, until: { abs($0.inner - expected) <= 1 }) {
+                let values = try await webView.evaluateJavaScript("""
+                    ({ inner: innerWidth, css: document.getElementById('viewport-width').getBoundingClientRect().width })
+                    """) as? [String: Double]
+                return (inner: try #require(values?["inner"]), css: try #require(values?["css"]))
+            }
+            #expect(abs(widths.inner - expected) <= 1, "expected: \(expected), actual: \(widths)")
+            #expect(abs(widths.css - expected) <= 1, "expected: \(expected), actual: \(widths)")
         }
 
         let originalWidth = webView.bounds.width
@@ -2150,6 +2152,24 @@ private final class TestInputBoundsSPIObject: NSObject {
 
     @objc(_inputViewBoundsInWindow)
     func inputViewBoundsInWindow() -> CGRect { boundsInWindow }
+}
+
+// A stable presentation can still report the previous window dimensions after CSS
+// viewport units have changed. Return the last sample on timeout for the assertion.
+@MainActor
+private func measureViewport<Value>(
+    in webView: WKWebView,
+    until isCurrent: (Value) -> Bool,
+    measure: @MainActor () async throws -> Value
+) async throws -> Value {
+    let deadline = ContinuousClock.now + .seconds(10)
+    while true {
+        try await waitForStableViewport(in: webView)
+        let value = try await measure()
+        if isCurrent(value) || ContinuousClock.now >= deadline {
+            return value
+        }
+    }
 }
 
 @MainActor

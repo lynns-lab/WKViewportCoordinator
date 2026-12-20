@@ -7,7 +7,7 @@ Adjust a `WKWebView`'s page layout for UIKit safe areas, native bars, and the ke
 - iOS 18.4+
 - Swift 6.4+
 
-In Xcode, add `https://github.com/lynnswap/WKViewportCoordinator` as a package dependency and select the `WKViewportCoordinator` product.
+In Xcode, add `https://github.com/lynns-lab/WKViewportCoordinator` as a package dependency and select the `WKViewportCoordinator` product.
 
 ## Quick start
 
@@ -58,21 +58,3 @@ The [DocC guides and API reference](https://lynns-lab.github.io/WKViewportCoordi
 - [Migrating from v0.9.x](https://lynns-lab.github.io/WKViewportCoordinator/documentation/wkviewportcoordinator/migratingfrom09)
 
 The package uses undocumented WebKit APIs internally. See the compatibility notes in [Adding a web view](https://lynns-lab.github.io/WKViewportCoordinator/documentation/wkviewportcoordinator/addingawebview).
-
-## Testing
-
-CI runs the package tests and MiniBrowser self-test on iOS 18, 26, and 27
-in isolated VMs with Xcode 27.3. Each job uses the latest installed Simulator
-runtime for its iOS major version.
-
-On a host with the iOS 18.6 runtime and an iPhone 16 Simulator installed, run:
-
-```sh
-xcodebuild test -workspace WKViewportCoordinator.xcworkspace \
-  -scheme WKViewportCoordinator \
-  -destination 'platform=iOS Simulator,name=iPhone 16,OS=18.6' \
-  -only-testing:WKViewportCoordinatorTests
-```
-
-On a host with the iOS 26.5 runtime and an iPhone 17 Simulator installed, use the
-same command with `-destination 'platform=iOS Simulator,name=iPhone 17,OS=26.5'`.

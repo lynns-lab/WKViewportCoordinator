@@ -23,8 +23,8 @@ open class ViewportWebView: WKWebView {
         coordinator = ViewportCoordinator(webView: self)
     }
 
-    isolated deinit {
-        coordinator?.invalidate()
+    deinit {
+        performViewportCleanup { [coordinator] in coordinator?.invalidate() }
     }
 
     open override func didMoveToSuperview() {

@@ -281,6 +281,97 @@ final class ViewportMetricsResolver {
     }
 }
 
+// WORKAROUND: UIKit can release a web view outside a Swift task. On older
+// runtimes an isolated deinit can then free invalid task-local storage.
+// Return to isolated deinit once the minimum iOS is 26.4 or later and the
+// outside-task regression test passes. https://github.com/swiftlang/swift/pull/85204
+func performViewportCleanup(_ cleanup: @escaping @MainActor @Sendable () -> Void) {
+    if Thread.isMainThread {
+        MainActor.assumeIsolated { cleanup() }
+    } else {
+        Task { @MainActor in cleanup() }
+    }
+}
+
+// Only the installed effects may outlive the coordinator when its final
+// reference is released off the main thread.
+@MainActor
+private final class ViewportInstallation {
+    weak var webView: WKWebView?
+    var lastAppliedViewportState: AppliedViewportState?
+    var defaultViewportSizeCoordination: [NativeObjCMethodHook] = []
+    var observationView: ViewportObservationView?
+    weak var observedHostViewController: UIViewController?
+    var webViewStateCancellables: Set<AnyCancellable> = []
+    var isInvalidated = false
+
+    func tearDownViewportCoordination() {
+        guard !isInvalidated else { return }
+        isInvalidated = true
+        defaultViewportSizeCoordination.forEach { $0.invalidate() }
+        defaultViewportSizeCoordination.removeAll()
+        webViewStateCancellables.removeAll()
+        clearObservationViewIfNeeded()
+        if let webView {
+            resetAppliedViewportInsets(on: webView)
+            clearObservedScrollViewIfNeeded(on: observedHostViewController, webView: webView)
+        }
+        observedHostViewController = nil
+        lastAppliedViewportState = nil
+    }
+
+    func updateContentInsetContribution(
+        from previous: UIEdgeInsets,
+        to current: UIEdgeInsets,
+        on scrollView: UIScrollView
+    ) {
+        guard previous != current else { return }
+        // UIRefreshControl temporarily changes contentInset. Replacing the
+        // entire value here loses that adjustment and corrupts its restoration.
+        let insets = scrollView.contentInset
+        scrollView.contentInset = UIEdgeInsets(
+            top: insets.top + current.top - previous.top,
+            left: insets.left + current.left - previous.left,
+            bottom: insets.bottom + current.bottom - previous.bottom,
+            right: insets.right + current.right - previous.right
+        )
+    }
+
+    func clearObservationViewIfNeeded() {
+        observationView?.onViewportGeometryChanged = nil
+        observationView?.removeFromSuperview()
+        observationView = nil
+    }
+
+    func resetAppliedViewportInsets(on webView: WKWebView) {
+        guard let lastAppliedViewportState else { return }
+        updateContentInsetContribution(
+            from: lastAppliedViewportState.contentScrollInset ?? .zero,
+            to: .zero,
+            on: webView.scrollView
+        )
+        if #available(iOS 26.0, *) {
+            // Flag resets do not recalculate WebKit's layout viewport.
+            webView.obscuredContentInsets = .zero
+            ViewportSPIBridge.resetViewportOverrides(on: webView)
+            ViewportSPIBridge.restoreDefaultViewportSize(on: webView)
+        } else {
+            ViewportSPIBridge.resetLegacyViewportFallback(on: webView.scrollView, webView: webView)
+        }
+    }
+
+    func clearObservedScrollViewIfNeeded(on hostViewController: UIViewController?, webView: WKWebView) {
+        guard let hostViewController else {
+            return
+        }
+
+        if hostViewController.contentScrollView(for: .top) === webView.scrollView
+            || hostViewController.contentScrollView(for: .bottom) === webView.scrollView {
+            hostViewController.setContentScrollView(nil)
+        }
+    }
+}
+
 /// Adjusts a web page's layout for safe areas, native bars, and the keyboard.
 ///
 /// Use ``ViewportWebView`` for automatic updates. For another `WKWebView`
@@ -298,7 +389,8 @@ public final class ViewportCoordinator: NSObject {
         }
     }
 
-    private weak var webView: WKWebView?
+    private let installation = ViewportInstallation()
+    private var webView: WKWebView? { installation.webView }
 
     /// Whether the page's layout leaves room for a visible navigation bar.
     ///
@@ -342,17 +434,11 @@ public final class ViewportCoordinator: NSObject {
         }
     }
 
-    private var isInvalidated = false
     private let metricsResolver = ViewportMetricsResolver()
     private var storedAdditionalObscuredContentInsets: UIEdgeInsets = .zero
     private var storedObscuredContentInsetEdges: UIRectEdge = .all
     private var keyboardFrameInScreen: CGRect = .null
-    private var lastAppliedViewportState: AppliedViewportState?
-    private var defaultViewportSizeCoordination: [NativeObjCMethodHook] = []
-    private var observationView: ViewportObservationView?
     private var lastKnownWindowScreen: UIScreen?
-    private weak var observedHostViewController: UIViewController?
-    private var webViewStateCancellables: Set<AnyCancellable> = []
 #if DEBUG
     @objc dynamic private(set) var appliedViewportUpdateCountForTesting = 0
     private var contentScrollViewRegistrationCount = 0
@@ -360,7 +446,7 @@ public final class ViewportCoordinator: NSObject {
 
 #if DEBUG
     var resolvedMetricsForTesting: ResolvedViewportMetrics? {
-        lastAppliedViewportState?.resolvedMetrics
+        installation.lastAppliedViewportState?.resolvedMetrics
     }
 
     var keyboardFrameInScreenForTesting: CGRect {
@@ -368,7 +454,7 @@ public final class ViewportCoordinator: NSObject {
     }
 
     var hasObservationViewForTesting: Bool {
-        observationView != nil
+        installation.observationView != nil
     }
 
     var contentScrollViewRegistrationCountForTesting: Int {
@@ -380,11 +466,11 @@ public final class ViewportCoordinator: NSObject {
     }
 
     var observationSuperviewForTesting: UIView? {
-        observationView?.superview
+        installation.observationView?.superview
     }
 
     var observationViewForTesting: UIView? {
-        observationView
+        installation.observationView
     }
 #endif
 
@@ -398,12 +484,12 @@ public final class ViewportCoordinator: NSObject {
         hostViewController: UIViewController? = nil
     ) {
         self.hostViewController = hostViewController
-        self.webView = webView
+        installation.webView = webView
         super.init()
         if #available(iOS 26.0, *) {
-            defaultViewportSizeCoordination = ViewportSPIBridge.coordinateDefaultViewportSize(in: webView) { [weak self] in
+            installation.defaultViewportSizeCoordination = ViewportSPIBridge.coordinateDefaultViewportSize(in: webView) { [weak self] in
                 guard let self else { return false }
-                return !isInvalidated && lastAppliedViewportState != nil
+                return !installation.isInvalidated && installation.lastAppliedViewportState != nil
             }
         }
         observeKeyboardNotifications()
@@ -411,8 +497,9 @@ public final class ViewportCoordinator: NSObject {
         update()
     }
 
-    isolated deinit {
-        tearDownViewportCoordination()
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        performViewportCleanup { [installation] in installation.tearDownViewportCoordination() }
     }
 
     /// Updates the page's layout to match the current UIKit layout.
@@ -428,7 +515,7 @@ public final class ViewportCoordinator: NSObject {
     }
 
     private func updateViewport(force: Bool) {
-        guard !isInvalidated, let webView else {
+        guard !installation.isInvalidated, let webView else {
             return
         }
         guard
@@ -495,13 +582,13 @@ public final class ViewportCoordinator: NSObject {
             contentScrollInset: contentScrollInset,
             legacyLayoutViewportSize: legacyLayoutViewportSize
         )
-        guard force || appliedViewportState != lastAppliedViewportState else {
+        guard force || appliedViewportState != installation.lastAppliedViewportState else {
             return
         }
 
-        let previousContentScrollInset = lastAppliedViewportState?.contentScrollInset
-        lastAppliedViewportState = appliedViewportState
-        updateContentInsetContribution(
+        let previousContentScrollInset = installation.lastAppliedViewportState?.contentScrollInset
+        installation.lastAppliedViewportState = appliedViewportState
+        installation.updateContentInsetContribution(
             from: previousContentScrollInset ?? .zero,
             to: contentScrollInset ?? .zero,
             on: webView.scrollView
@@ -530,41 +617,9 @@ public final class ViewportCoordinator: NSObject {
     /// The scroll view's `contentInsetAdjustmentBehavior` is unchanged.
     /// Calling ``update()`` after this has no effect; create a new coordinator to start again.
     public func invalidate() {
-        tearDownViewportCoordination()
-    }
-
-    private func tearDownViewportCoordination() {
-        guard !isInvalidated else { return }
-        isInvalidated = true
-        defaultViewportSizeCoordination.forEach { $0.invalidate() }
-        defaultViewportSizeCoordination.removeAll()
         NotificationCenter.default.removeObserver(self)
-        webViewStateCancellables.removeAll()
-        clearObservationViewIfNeeded()
-        if let webView {
-            resetAppliedViewportInsets(on: webView)
-            clearObservedScrollViewIfNeeded(on: observedHostViewController, webView: webView)
-        }
-        observedHostViewController = nil
-        lastAppliedViewportState = nil
+        installation.tearDownViewportCoordination()
         lastKnownWindowScreen = nil
-    }
-
-    private func updateContentInsetContribution(
-        from previous: UIEdgeInsets,
-        to current: UIEdgeInsets,
-        on scrollView: UIScrollView
-    ) {
-        guard previous != current else { return }
-        // UIRefreshControl temporarily changes contentInset. Replacing the
-        // entire value here loses that adjustment and corrupts its restoration.
-        let insets = scrollView.contentInset
-        scrollView.contentInset = UIEdgeInsets(
-            top: insets.top + current.top - previous.top,
-            left: insets.left + current.left - previous.left,
-            bottom: insets.bottom + current.bottom - previous.bottom,
-            right: insets.right + current.right - previous.right
-        )
     }
 
     private func registerContentScrollViewIfNeeded(
@@ -586,16 +641,16 @@ public final class ViewportCoordinator: NSObject {
     }
 
     private func installObservationViewIfPossible(in hostView: UIView) {
-        if observationView?.superview === hostView {
+        if installation.observationView?.superview === hostView {
             return
         }
 
-        clearObservationViewIfNeeded()
+        installation.clearObservationViewIfNeeded()
 
         let observationView = ViewportObservationView(frame: hostView.bounds)
-        self.observationView = observationView
+        self.installation.observationView = observationView
         observationView.onViewportGeometryChanged = { [weak self, weak observationView] in
-            guard let self, let observationView, self.observationView === observationView else {
+            guard let self, let observationView, self.installation.observationView === observationView else {
                 return
             }
             self.update()
@@ -621,35 +676,12 @@ public final class ViewportCoordinator: NSObject {
         resolvedHostViewController: UIViewController?,
         webView: WKWebView
     ) {
-        clearObservedScrollViewIfNeeded(
-            on: observedHostViewController ?? resolvedHostViewController,
+        installation.clearObservedScrollViewIfNeeded(
+            on: installation.observedHostViewController ?? resolvedHostViewController,
             webView: webView
         )
-        observedHostViewController = nil
-        clearObservationViewIfNeeded()
-    }
-
-    private func clearObservationViewIfNeeded() {
-        observationView?.onViewportGeometryChanged = nil
-        observationView?.removeFromSuperview()
-        observationView = nil
-    }
-
-    private func resetAppliedViewportInsets(on webView: WKWebView) {
-        guard let lastAppliedViewportState else { return }
-        updateContentInsetContribution(
-            from: lastAppliedViewportState.contentScrollInset ?? .zero,
-            to: .zero,
-            on: webView.scrollView
-        )
-        if #available(iOS 26.0, *) {
-            // Flag resets do not recalculate WebKit's layout viewport.
-            webView.obscuredContentInsets = .zero
-            ViewportSPIBridge.resetViewportOverrides(on: webView)
-            ViewportSPIBridge.restoreDefaultViewportSize(on: webView)
-        } else {
-            ViewportSPIBridge.resetLegacyViewportFallback(on: webView.scrollView, webView: webView)
-        }
+        installation.observedHostViewController = nil
+        installation.clearObservationViewIfNeeded()
     }
 
     private func resolvedHostViewController() -> UIViewController? {
@@ -675,23 +707,12 @@ public final class ViewportCoordinator: NSObject {
         _ resolvedHostViewController: UIViewController,
         webView: WKWebView
     ) {
-        guard observedHostViewController !== resolvedHostViewController else {
+        guard installation.observedHostViewController !== resolvedHostViewController else {
             return
         }
 
-        clearObservedScrollViewIfNeeded(on: observedHostViewController, webView: webView)
-        observedHostViewController = resolvedHostViewController
-    }
-
-    private func clearObservedScrollViewIfNeeded(on hostViewController: UIViewController?, webView: WKWebView) {
-        guard let hostViewController else {
-            return
-        }
-
-        if hostViewController.contentScrollView(for: .top) === webView.scrollView
-            || hostViewController.contentScrollView(for: .bottom) === webView.scrollView {
-            hostViewController.setContentScrollView(nil)
-        }
+        installation.clearObservedScrollViewIfNeeded(on: installation.observedHostViewController, webView: webView)
+        installation.observedHostViewController = resolvedHostViewController
     }
 
     private func observeWebViewStateIfPossible() {
@@ -704,21 +725,21 @@ public final class ViewportCoordinator: NSObject {
             .sink { [weak self] _ in
                 self?.handleObservedWebViewStateChange()
             }
-            .store(in: &webViewStateCancellables)
+            .store(in: &installation.webViewStateCancellables)
 
         webView.publisher(for: \.url, options: [.new])
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.handleObservedWebViewStateChange()
             }
-            .store(in: &webViewStateCancellables)
+            .store(in: &installation.webViewStateCancellables)
 
         webView.scrollView.publisher(for: \.contentInsetAdjustmentBehavior, options: [.new])
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.handleObservedWebViewStateChange()
             }
-            .store(in: &webViewStateCancellables)
+            .store(in: &installation.webViewStateCancellables)
     }
 
     private func handleObservedWebViewStateChange() {
@@ -752,7 +773,7 @@ public final class ViewportCoordinator: NSObject {
     }
 
     private func keyboardLayoutGuideCoverageHeight(in hostView: UIView?) -> CGFloat {
-        guard let observationView, let hostView else {
+        guard let observationView = installation.observationView, let hostView else {
             return 0
         }
 

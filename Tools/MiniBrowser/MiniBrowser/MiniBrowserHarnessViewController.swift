@@ -747,7 +747,7 @@ final class MiniBrowserHarnessViewController: UIViewController {
         super.init(nibName: nil, bundle: nil)
     }
 
-    isolated deinit {
+    deinit {
         selfTestTask?.cancel()
         selfTestWatchdog?.cancel()
     }
@@ -1517,14 +1517,13 @@ private struct MiniBrowserSelfTestFailure: Error, CustomStringConvertible {
     }
 }
 
-@MainActor
-private final class KeyboardFrameObserver {
+nonisolated private final class KeyboardFrameObserver {
     private let notificationCenter: NotificationCenter
     private let frames: AsyncStream<CGRect>
     private let continuation: AsyncStream<CGRect>.Continuation
     private var observer: NSObjectProtocol?
 
-    init(notificationCenter: NotificationCenter = .default) {
+    @MainActor init(notificationCenter: NotificationCenter = .default) {
         self.notificationCenter = notificationCenter
         let (frames, continuation) = AsyncStream<CGRect>.makeStream(bufferingPolicy: .bufferingNewest(1))
         self.frames = frames
@@ -1540,7 +1539,7 @@ private final class KeyboardFrameObserver {
         }
     }
 
-    isolated deinit {
+    deinit {
         invalidate()
     }
 

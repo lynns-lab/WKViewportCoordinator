@@ -1907,6 +1907,27 @@ struct ViewportCoordinatorTests {
         coordinator.invalidate()
     }
 
+    @TaskLocal private static var releasingViewport = false
+
+    @Test
+    func releasingViewportWithTaskLocalBindingsOutsideASwiftTask() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async {
+                Self.$releasingViewport.withValue(true) {
+                    let view = WKWebView(frame: .zero)
+                    weak var releasedCoordinator: ViewportCoordinator?
+                    autoreleasepool {
+                        let coordinator = ViewportCoordinator(webView: view)
+                        releasedCoordinator = coordinator
+                        coordinator.update()
+                    }
+                    #expect(releasedCoordinator == nil)
+                }
+                continuation.resume()
+            }
+        }
+    }
+
     @Test(arguments: [false, true])
     func coordinatorDeinitClearsAppliedViewportStateWithoutExplicitInvalidate(usesManualInsets: Bool) throws {
         let hostViewController = UIViewController()

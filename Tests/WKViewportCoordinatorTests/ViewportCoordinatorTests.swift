@@ -146,7 +146,8 @@ struct ViewportCoordinatorTests {
         let webView = ViewportCommitProbeWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
         webView.scrollView.contentSize = CGSize(width: 390, height: 2000)
         let pageWidth = try await measureViewport(in: webView) {
-            Optional(289.0)
+            #expect(webView.scrollView.contentSize.width == 289)
+            return Optional(289.0)
         }
         #expect(pageWidth == 289)
         #expect(webView.scrollView.contentSize.width == 289)
@@ -2189,8 +2190,10 @@ private final class ViewportCommitProbeWebView: WKWebView {
 
     @objc(_doAfterNextPresentationUpdate:)
     func afterPresentation(_ completion: @escaping Completion) {
-        scrollView.contentSize = CGSize(width: 289, height: 2000)
-        completion()
+        Task { @MainActor in
+            scrollView.contentSize = CGSize(width: 289, height: 2000)
+            completion()
+        }
     }
 }
 

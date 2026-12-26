@@ -33,8 +33,10 @@ def resolve(state_path, major):
     runtime = max(runtimes, key=lambda value: tuple(map(int, value["version"].split("."))))
     device = next(device for device in runtime["supportedDeviceTypes"]
                   if device["productFamily"] == "iPhone")
+    creator = (["/Applications/XcodeHomeRunner.app/Contents/Helpers/xcode-runner", "pool", "create-simulator"]
+               if os.environ.get("XCODE_RUNNER_SIMULATOR_TEMPLATES") else ["xcrun", "simctl", "create"])
     udid = subprocess.check_output([
-        "xcrun", "simctl", "create", "WKViewportCoordinator CI",
+        *creator, "WKViewportCoordinator CI",
         device["identifier"], runtime["identifier"],
     ], text=True).strip()
     state_path.write_text(json.dumps({"udid": udid, "created": True}) + "\n")

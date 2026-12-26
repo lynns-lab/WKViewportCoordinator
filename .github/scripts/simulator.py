@@ -68,8 +68,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("resolve", "prepare", "cleanup"))
     parser.add_argument("--preboot", action="store_true")
+    parser.add_argument("--state", type=Path)
     arguments = parser.parse_args()
-    state_path = Path(os.environ["RUNNER_TEMP"]) / "ci-simulator.json"
+    state_path = arguments.state or Path(os.environ["RUNNER_TEMP"]) / "ci-simulator.json"
     if arguments.operation == "resolve":
         resolve(state_path, os.environ["IOS_MAJOR"])
     elif arguments.operation == "prepare":

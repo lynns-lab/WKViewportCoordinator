@@ -131,7 +131,7 @@ struct ViewportCoordinatorTests {
         coordinator.additionalObscuredContentInsets.right = 100 + 1 / window.screen.scale
 
         let scrollView = webView.scrollView
-        let pageWidth = try await measureViewport(in: webView, until: { $0 == 289 }) {
+        let pageWidth = try await measureViewport(in: webView) {
             try await webView.evaluateJavaScript("innerWidth") as? Double
         }
         #expect(pageWidth == 289)
@@ -139,6 +139,17 @@ struct ViewportCoordinatorTests {
         let scrollableWidth = scrollView.contentSize.width
             + scrollView.adjustedContentInset.left + scrollView.adjustedContentInset.right
         #expect(scrollableWidth <= scrollView.bounds.width)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func viewportMeasurementWaitsForTheNativeCommitAfterJavaScriptChanges() async throws {
+        let webView = ViewportCommitProbeWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
+        webView.scrollView.contentSize = CGSize(width: 390, height: 2000)
+        let pageWidth = try await measureViewport(in: webView) {
+            Optional(289.0)
+        }
+        #expect(pageWidth == 289)
+        #expect(webView.scrollView.contentSize.width == 289)
     }
 
     @Test
@@ -216,7 +227,7 @@ struct ViewportCoordinatorTests {
 
         let expectedHeight = webView.bounds.height - window.safeAreaInsets.top
         func pageGeometry() async throws -> (height: Double, fixedButtonBottom: Double) {
-            try await measureViewport(in: webView, until: { abs($0.height - expectedHeight) <= 1 }) {
+            try await measureViewport(in: webView) {
                 let geometry = try await webView.evaluateJavaScript("""
                     ({ height: innerHeight, fixedButtonBottom: document.getElementById('action').getBoundingClientRect().bottom })
                     """) as? [String: Double]
@@ -1489,7 +1500,7 @@ struct ViewportCoordinatorTests {
             """, in: webView)
 
         func expectPageWidths(_ expected: Double) async throws {
-            let widths = try await measureViewport(in: webView, until: { abs($0.inner - expected) <= 1 }) {
+            let widths = try await measureViewport(in: webView) {
                 let values = try await webView.evaluateJavaScript("""
                     ({ inner: innerWidth, css: document.getElementById('viewport-width').getBoundingClientRect().width })
                     """) as? [String: Double]
@@ -2168,6 +2179,22 @@ struct ViewportCoordinatorTests {
 }
 
 @MainActor
+private final class ViewportCommitProbeWebView: WKWebView {
+    typealias Completion = @convention(block) () -> Void
+
+    @objc(_doAfterNextVisibleContentRectAndStablePresentationUpdate:)
+    func afterStablePresentation(_ completion: @escaping Completion) {
+        completion()
+    }
+
+    @objc(_doAfterNextPresentationUpdate:)
+    func afterPresentation(_ completion: @escaping Completion) {
+        scrollView.contentSize = CGSize(width: 289, height: 2000)
+        completion()
+    }
+}
+
+@MainActor
 private final class TestInputBoundsSPIObject: NSObject {
     var boundsInWindow: CGRect = .zero
 
@@ -2175,26 +2202,27 @@ private final class TestInputBoundsSPIObject: NSObject {
     func inputViewBoundsInWindow() -> CGRect { boundsInWindow }
 }
 
-// A stable presentation can still report the previous window dimensions after CSS
-// viewport units have changed. Return the last sample on timeout for the assertion.
+// A stable callback can belong to a transaction already in flight. Request another
+// presentation after it completes so native scroll geometry includes our changes.
 @MainActor
 private func measureViewport<Value>(
     in webView: WKWebView,
-    until isCurrent: (Value) -> Bool,
     measure: @MainActor () async throws -> Value
 ) async throws -> Value {
-    let deadline = ProcessInfo.processInfo.systemUptime + 10
     try await waitForStableViewport(in: webView)
-    var value = try await measure()
-    while !isCurrent(value) {
-        let remaining = deadline - ProcessInfo.processInfo.systemUptime
-        guard remaining > 0 else { break }
-        let result = try await nextStablePresentation(in: webView, timeout: remaining)
-        if result == .timedOut { break }
-        try #require(result == .completed)
-        value = try await measure()
-    }
-    return value
+    typealias Completion = @convention(block) () -> Void
+    let afterUpdate = try ABIRuntime.shared.object(webView).resolveAndWait(
+        .objc(.method(
+            "_doAfterNextPresentationUpdate:",
+            as: ((@escaping Completion) -> Void).self
+        ))
+    )
+    let update = XCTestExpectation(description: "WebKit committed the requested viewport presentation")
+    let completion: Completion = { update.fulfill() }
+    try unsafe afterUpdate.unsafeInvoke(completion)
+    let result = await XCTWaiter.fulfillment(of: [update], timeout: 10)
+    try #require(result == .completed)
+    return try await measure()
 }
 
 @MainActor

@@ -85,6 +85,17 @@ class SimulatorTests(unittest.TestCase):
                 simulator.cleanup(self.state)
         self.assertTrue(self.state.exists())
 
+    def test_explicit_state_cleanup_keeps_other_runtime_ownership(self):
+        other = self.state.with_name("other-runtime.json")
+        self.state.write_text(json.dumps({"udid": "owned-18", "created": True}))
+        other.write_text(json.dumps({"udid": "owned-26", "created": True}))
+        with patch.object(sys, "argv", ["simulator.py", "cleanup", "--state", str(self.state)]):
+            with patch.object(simulator, "simctl") as command:
+                simulator.main()
+        command.assert_called_once_with("delete", "owned-18")
+        self.assertFalse(self.state.exists())
+        self.assertEqual(json.loads(other.read_text()), {"udid": "owned-26", "created": True})
+
     def test_action_output_survives_failure(self):
         fake_bin = Path(self.temporary.name) / "bin"
         fake_bin.mkdir()

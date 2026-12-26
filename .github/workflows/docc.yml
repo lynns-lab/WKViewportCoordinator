@@ -74,6 +74,7 @@ jobs:
           xcodebuild docbuild \
             -scheme WKViewportCoordinator \
             -destination 'generic/platform=iOS Simulator' \
+            ARCHS=arm64 \
             -derivedDataPath "${DERIVED_DATA_PATH}" \
             DOCC_HOSTING_BASE_PATH=WKViewportCoordinator
 

@@ -30,20 +30,26 @@ class SimulatorTests(unittest.TestCase):
             dict(runtime, identifier="com.apple.CoreSimulator.SimRuntime.iOS-26-5", version="26.5"),
             dict(runtime, identifier="com.apple.CoreSimulator.SimRuntime.iOS-18-7", version="18.7", isAvailable=False),
         ]
-        environment = Path(self.temporary.name) / "environment"
-        with patch.object(simulator, "installed_runtimes", return_value=runtimes), \
-             patch.object(simulator.subprocess, "check_output", return_value="created-device\n") as command, \
-             patch.dict(os.environ, GITHUB_ENV=str(environment)):
-            simulator.resolve(self.state, "18")
-        self.assertEqual(command.call_args.args[0][-2:], [
-            "supported-iphone", runtime["identifier"],
-        ])
-        self.assertIn("SIMULATOR_UDID=created-device", environment.read_text())
-        with patch.object(simulator, "simctl") as command:
-            simulator.prepare(self.state, "platform=iOS Simulator,id=created-device", preboot=False)
-            simulator.cleanup(self.state)
-        command.assert_called_once_with("delete", "created-device")
-        self.assertFalse(self.state.exists())
+        for index, templates in enumerate((None, "", "/prepared/templates.json")):
+            environment = Path(self.temporary.name) / f"environment-{index}"
+            with self.subTest(templates=templates), patch.dict(os.environ, GITHUB_ENV=str(environment)):
+                if templates is None:
+                    os.environ.pop("XCODE_RUNNER_SIMULATOR_TEMPLATES", None)
+                else:
+                    os.environ["XCODE_RUNNER_SIMULATOR_TEMPLATES"] = templates
+                with patch.object(simulator, "installed_runtimes", return_value=runtimes), \
+                     patch.object(simulator.subprocess, "check_output", return_value="created-device\n") as command:
+                    simulator.resolve(self.state, "18")
+                prefix = (["/Applications/XcodeHomeRunner.app/Contents/Helpers/xcode-runner", "pool", "create-simulator"]
+                          if templates else ["xcrun", "simctl", "create"])
+                command.assert_called_once_with(prefix + ["WKViewportCoordinator CI", "supported-iphone", runtime["identifier"]],
+                                                text=True)
+                self.assertIn("SIMULATOR_UDID=created-device", environment.read_text())
+                with patch.object(simulator, "simctl") as command:
+                    simulator.prepare(self.state, "platform=iOS Simulator,id=created-device", preboot=False)
+                    simulator.cleanup(self.state)
+                command.assert_called_once_with("delete", "created-device")
+                self.assertFalse(self.state.exists())
 
     def test_preparation_starts_the_selected_device_without_creating_or_waiting(self):
         with patch.object(simulator, "simctl") as command:

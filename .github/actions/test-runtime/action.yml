@@ -10,12 +10,15 @@ inputs:
   test-build:
     required: true
     description: Outcome of the shared package test build
+  minibrowser-build:
+    required: true
+    description: Outcome of the shared MiniBrowser build
 runs:
   using: composite
   steps:
     - name: Create a Simulator for the latest installed runtime
       id: resolve
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && (inputs.test-build == 'success' || inputs.minibrowser-build == 'success') }}
       shell: bash
       env:
         IOS_MAJOR: ${{ inputs.ios-major }}
@@ -41,19 +44,11 @@ runs:
           -only-testing:WKViewportCoordinatorTests \
           -resultBundlePath "$RUNNER_TEMP/Results/iOS-${{ inputs.ios-major }}.xcresult"
     - name: Run MiniBrowser self-test
-      if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+      if: ${{ !cancelled() && steps.prepare.outcome == 'success' && inputs.minibrowser-build == 'success' }}
       shell: bash
       run: |
         mkdir -p "$RUNNER_TEMP/Results"
-        DERIVED_DATA_PATH="${RUNNER_TEMP}/DerivedData"
-        xcodebuild build \
-          -project Tools/MiniBrowser/MiniBrowser.xcodeproj \
-          -scheme MiniBrowser \
-          -destination "${DESTINATION}" \
-          -derivedDataPath "${DERIVED_DATA_PATH}" \
-          ARCHS=arm64
-
-        APP_PATH="${DERIVED_DATA_PATH}/Build/Products/Debug-iphonesimulator/MiniBrowser.app"
+        APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/MiniBrowser.app"
         test -d "${APP_PATH}"
 
         xcrun simctl bootstatus "${SIMULATOR_UDID}" -b

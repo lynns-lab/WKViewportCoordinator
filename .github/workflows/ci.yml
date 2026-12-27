@@ -53,6 +53,17 @@ jobs:
             -maximum-concurrent-test-simulator-destinations 1 \
             -only-testing:WKViewportCoordinatorTests \
             ARCHS=arm64
+      - name: Build MiniBrowser once
+        id: minibrowser
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        timeout-minutes: 30
+        run: |
+          xcodebuild build \
+            -project Tools/MiniBrowser/MiniBrowser.xcodeproj \
+            -scheme MiniBrowser \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            ARCHS=arm64
       - name: Validate latest iOS 18
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         timeout-minutes: 30
@@ -61,6 +72,7 @@ jobs:
           ios-major: '18'
           preboot: 'false'
           test-build: ${{ steps.build.outcome }}
+          minibrowser-build: ${{ steps.minibrowser.outcome }}
       - name: Clean up iOS 18 Simulator
         if: ${{ always() && steps.checkout.outcome == 'success' }}
         run: python3 .github/scripts/simulator.py cleanup --state "$RUNNER_TEMP/ci-simulator-18.json"
@@ -72,6 +84,7 @@ jobs:
           ios-major: '26'
           preboot: 'true'
           test-build: ${{ steps.build.outcome }}
+          minibrowser-build: ${{ steps.minibrowser.outcome }}
       - name: Clean up iOS 26 Simulator
         if: ${{ always() && steps.checkout.outcome == 'success' }}
         run: python3 .github/scripts/simulator.py cleanup --state "$RUNNER_TEMP/ci-simulator-26.json"
@@ -83,6 +96,7 @@ jobs:
           ios-major: '27'
           preboot: 'true'
           test-build: ${{ steps.build.outcome }}
+          minibrowser-build: ${{ steps.minibrowser.outcome }}
       - name: Clean up iOS 27 Simulator
         if: ${{ always() && steps.checkout.outcome == 'success' }}
         run: python3 .github/scripts/simulator.py cleanup --state "$RUNNER_TEMP/ci-simulator-27.json"
